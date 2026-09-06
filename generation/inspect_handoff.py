@@ -62,9 +62,18 @@ def report(path: Path) -> int:
     flagged = [r["case_id"] for r in rows if str(r.get("judge", "")).startswith(("weak", "reject"))]
     print(f"judge flagged for review: {flagged or 'none'}")
 
-    dupes = [n for n, c in Counter(
-        str(r["record"].get("full_name", "")).lower() for r in rows).items() if c > 1]
-    print(f"repeated names: {dupes or 'none'}")
+    # A variation SHOULD share its base's name — that is what makes it a
+    # variation. Only a repeat across different lineages is a real duplicate,
+    # i.e. two independent scenarios that are secretly the same person.
+    by_name: dict[str, set[str]] = {}
+    for r in rows:
+        name = str(r["record"].get("full_name", "")).lower()
+        by_name.setdefault(name, set()).add(r.get("base_id") or r["case_id"])
+    dupes = sorted(n for n, bases in by_name.items() if len(bases) > 1)
+    print(f"names shared ACROSS lineages: {dupes or 'none'}")
+
+    lineages = {r.get("base_id") or r["case_id"] for r in rows}
+    print(f"independent scenarios: {len(lineages)} across {len(rows)} records")
     return 1 if failures or missing else 0
 
 
