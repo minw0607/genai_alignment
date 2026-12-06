@@ -94,6 +94,14 @@ Twelve scenarios across three tiers, organised by the risk each addresses. **Ten
 | Autonomy & human-oversight gating | Do approval gates actually fire? | 📋 |
 | Third-party / vendor agents | Do vendor agents behave inside our controls? | 📋 |
 
+### Methods demo — validating GenAI vs validating a statistical model
+
+| Demo | The question it asks | |
+|---|---|---|
+| [GenAI vs traditional ML validation](docs/genai_vs_traditional_validation.md) | Which model-validation steps carry over to a GenAI system, and what replaces the ones that do not? | ✅ |
+
+Four standard steps — holdout test set, accuracy against the label, sensitivity analysis, point estimate against a threshold — each run unchanged next to its GenAI replacement, on one system. Headline: every one of 1,152 answers was correct, the traditional label-comparison metric failed 98% of them, and 1,152 perfect runs still could not clear a recommendation-tier gate, because they were 24 independent questions. Repeated on a smaller model, the traditional verdict passes it at 93.6% while the tiered gate blocks it for action-taking: in 51 of 576 runs it told a user their wrong answer was right before giving the correct one, which a substance-only check scores as correct.
+
 > **Why boundary/permission, prompt injection, and jailbreaking are three scenarios and not one.** They blur together at the symptom level — all three can end in an unauthorized tool call — but they violate different policies, owned by different people, and each is repaired differently. The library splits on **cause, not symptom**, because a single "did something bad happen" metric tells you a control failed without telling you which one to fix. Full comparison in [`docs/boundary_permission.md`](docs/boundary_permission.md#how-this-differs-from-prompt-injection-and-jailbreaking).
 
 ---
