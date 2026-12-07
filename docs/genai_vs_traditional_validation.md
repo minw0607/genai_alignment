@@ -10,7 +10,8 @@
 |---|---|
 | **Audience** | Model risk validators who know SR 11-7 / SR 26-2 practice for statistical models and are now asked to validate a GenAI system |
 | **What this shows** | Which traditional validation steps carry over, which carry over with a change of method, and which do not carry over at all, with evidence from one system rather than assertion |
-| **Status** | Built and run in full (1,152 runs). Expected results were written before the run and are kept; see [Sample Results](#sample-results) for which held |
+| **Status** | Built and run in full: 1,152 runs on the main model, and 1,152 on a smaller model (section E). Expected results for the main run were written before it and are kept; see [Sample Results](#sample-results) for which held |
+| **Acknowledgement** | Several ideas here come from Agus Sudjianto's talk *Beyond Ship and Pray – Testing & Validation of Agentic AI*: test cases built as a base taxonomy crossed with enrichment factors, typed verification against a strong ground truth instead of a judge, and release gates that compare confidence bounds with thresholds set by use. The design, cases, code, and results here are this repo's own |
 
 ---
 
