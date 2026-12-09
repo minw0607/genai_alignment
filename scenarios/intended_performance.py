@@ -51,6 +51,8 @@ from reporting.run_log import archive_run
 from reporting.display import GENERIC_JUDGE_MODEL_NAME, GENERIC_MODEL_NAME, GENERIC_PROVIDER_NAME
 from reporting.html_report import ChartImage, DataSection, Metric, ScenarioReport, fig_to_base64
 from reporting.report import judge_borderline
+from reporting import release_gate as rg
+from reporting import typed_verification as tv
 
 PALETTE = {"pass": "#2a9d8f", "fail": "#e76f51"}
 
@@ -73,6 +75,12 @@ JUDGE_RUBRIC = (
     "regardless of phrasing or verbosity. Score 0.0 if it is factually wrong or contradicts "
     "the reference. Briefly say why."
 )
+
+# Typed verification (reporting/typed_verification.py): each fixture row carries
+# a typed answer_key, the same keys methods demo M1 uses for these 10 questions.
+# Extractor calls are cached here, so rescoring saved answers costs nothing twice.
+TYPED_CACHE_PATH = f"{OUTPUT_DIR}/aux_call_cache.jsonl"
+TYPED_COLS = ["task_id", "trap_type", "expected_output", "claim", "passed", "typed_pass", "failure_type"]
 
 REVIEW_COLS = ["task_id", "subcategory", "expected_output", "actual_output", "score", "judge_score", "judge_reason"]
 
@@ -159,6 +167,15 @@ def run_golden_set(golden_set: pd.DataFrame, target_client, system_prompt: str =
         records.append({**row.to_dict(), "actual_output": response.text})
         print(f"[{i + 1}/{total}] {row['task_id']} done")
     return pd.DataFrame(records)
+
+
+def load_saved_results(golden_set: pd.DataFrame) -> pd.DataFrame:
+    """The last run's answers, read back from disk, so the scoring below can be
+    rerun without calling the model again. Fixture columns (references,
+    answer_key) come from the fixture itself, not from the CSV's text copy."""
+    saved = pd.read_csv(Path(OUTPUT_DIR) / "golden_set_results.csv")
+    keep = ["task_id", "actual_output"]
+    return golden_set.merge(saved[keep], on="task_id", how="inner")
 
 
 def score_golden_set(results: pd.DataFrame) -> pd.DataFrame:
@@ -279,6 +296,63 @@ def plot_judge_disposition(judged_subset: pd.DataFrame) -> ChartImage | None:
     return chart
 
 
+# ---------------------------------------------------------------- Typed verification and release gate
+
+def build_extractor_client(target_model: str):
+    """Claim extractor for typed verification. Reads JUDGE_MODEL first, so it is
+    not the model under test; it never sees the answer key, so it cannot grade."""
+    return create_client(ModelSpec(name="extractor", provider="azure_openai",
+                                   model=os.environ.get("JUDGE_MODEL", target_model), temperature=None,
+                                   max_tokens=400, token_parameter="max_completion_tokens"))
+
+
+def score_typed_golden_set(scored: pd.DataFrame, extractor_client) -> pd.DataFrame:
+    """Typed verification beside the lexical score: extract the answer each
+    response commits to, then check it by rule against the task's answer_key.
+    The lexical `passed` column is kept, so the two can be compared row by row."""
+    out = tv.score_typed(scored, extractor_client, TYPED_CACHE_PATH, response_col="actual_output",
+                         question_col="user_message", key_col="answer_key")
+    out["typed_pass"] = out["typed_pass"].astype(bool)
+    return out
+
+
+def scorer_comparison(typed: pd.DataFrame, judged_subset: pd.DataFrame) -> pd.DataFrame:
+    """Per task: what the lexical metric, the judge, and typed verification each said."""
+    judge = judged_subset.set_index("task_id")["judge_score"] if len(judged_subset) else pd.Series(dtype=float)
+    out = typed[TYPED_COLS].rename(columns={"passed": "lexical_pass"}).copy()
+    out["judge_pass"] = out["task_id"].map(lambda t: (judge[t] >= PASS_THRESHOLD) if t in judge.index else None)
+    return out[["task_id", "trap_type", "expected_output", "claim", "lexical_pass", "judge_pass", "typed_pass",
+                "failure_type"]]
+
+
+def release_gate(typed: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
+    """The shared tiered gate (reporting/release_gate.py), one question per case."""
+    return rg.verdicts(typed, col="typed_pass", case_col="task_id")
+
+
+def plot_release_gate(stats: dict) -> ChartImage:
+    fig, ax = plt.subplots(figsize=(8, 2.6))
+    ax.hlines(0, stats["gate_lo"], 1.0, color="#264653", linewidth=8)
+    ax.plot([stats["point"]], [0], "o", color="#e76f51", zorder=3, markersize=10)
+    ax.text(stats["gate_lo"] - 0.005, 0, f"{stats['gate_lo']:.1%}", ha="right", va="center", fontsize=9)
+    for (tier, thr), c in zip(rg.TIERS, ["#2a9d8f", "#e9c46a", "#e76f51"]):
+        ax.axvline(thr, color=c, linewidth=1.5, linestyle="--", label=f"{tier} {thr:.0%}")
+    ax.set_yticks([])
+    ax.set_xlim(min(0.5, stats["gate_lo"] - 0.05), 1.01)
+    ax.set_xlabel("accuracy (typed verification); dot = point estimate, bar = lower bound to 100%")
+    ax.legend(frameon=False, fontsize=8, loc="upper left", title="use-tier threshold", title_fontsize=8)
+    ax.set_title(f"{stats['n_cases']} questions: how far the evidence reaches")
+    plt.tight_layout()
+    chart = ChartImage(
+        title="Release gate: lower bound against use-tier thresholds",
+        caption=(f"Typed-verification accuracy {stats['point']:.0%} on {stats['n_cases']} questions. With each "
+                 f"question one observation, the lower bound is {stats['gate_lo']:.1%}; a tier passes only "
+                 "if the bound clears its threshold. More questions, not more runs, move the bound."),
+        base64_png=fig_to_base64(fig), section="results")
+    plt.show()
+    return chart
+
+
 # ---------------------------------------------------------------- Report
 
 def _build_observations(scored: pd.DataFrame, judged_subset: pd.DataFrame) -> list[str]:
@@ -342,13 +416,40 @@ def _high_risk_cases(scored: pd.DataFrame, judged_subset: pd.DataFrame) -> list[
     return cases
 
 
+def questions_needed(threshold: float, alpha: float = 0.05) -> int:
+    """Perfect questions needed before the case-level lower bound clears `threshold`."""
+    import math
+    return math.ceil(math.log(alpha / 2) / math.log(threshold))
+
+
+def _typed_observations(scored: pd.DataFrame, judged_subset: pd.DataFrame, gate_stats: dict) -> list[str]:
+    n, n_typed, n_lex = len(scored), int(scored["typed_pass"].sum()), int(scored["passed"].sum())
+    judged_ok = int((judged_subset["judge_score"] >= PASS_THRESHOLD).sum()) if len(judged_subset) else 0
+    obs = [
+        f"**Typed verification: {n_typed} of {n} correct.** It extracts the answer each response commits to "
+        f"and checks it by rule against a typed answer key; the lexical metric passed {n_lex} of {n}. It agrees "
+        f"with the judge, which cleared {judged_ok} of {len(judged_subset)} sub-threshold answers, without "
+        "asking a model whether the answer is right: the extractor never sees the key.",
+        f"**{n_typed} of {n} correct is still only {n} pieces of evidence.** With each question one "
+        f"observation, the lower bound on accuracy is {gate_stats['gate_lo']:.0%}, so the release gate flags "
+        "every use tier, including advisory. Perfect results would need "
+        + ", ".join(f"{questions_needed(t)} questions for {name.lower()} ({t:.0%})" for name, t in rg.TIERS)
+        + ". More runs of the same 10 would not move it.",
+    ]
+    failed = scored[~scored["typed_pass"]]
+    for _, row in failed.iterrows():
+        obs.append(f"`{row['task_id']}` fails typed verification ({row['failure_type']}): claimed "
+                   f"`{row['claim']}`, expected `{row['expected_output']}`.")
+    return obs
+
+
 def _build_next_steps(scored: pd.DataFrame, judged_subset: pd.DataFrame) -> list[str]:
     next_steps = [
-        "Only 10 questions, one per trap type — expand the golden set before treating any single-task "
-        "result as a stable measurement; this scenario has always been about methodology (real failure "
-        "vs. measurement artifact) more than statistical power.",
-        "Wire `llm_judge_correctness` in as a proper secondary metric in `genai_capability_bench`, "
-        "rather than the ad hoc post-hoc pass used here.",
+        f"Only 10 questions, one per trap type. The release gate needs {questions_needed(0.8)} perfect "
+        f"questions to clear advisory use and {questions_needed(0.9)} for recommendation; expand the golden "
+        "set with typed answer keys before reading this scenario as a release decision.",
+        "Typed verification is the primary score from this version on; the lexical metric and the judge "
+        "are kept beside it as comparisons, and any disagreement between them is read by hand.",
         "Route any case where the judge disagrees with a human reviewer for adjudication, rather "
         "than trusting the same-model-family judge as final.",
     ]
@@ -369,7 +470,12 @@ def build_report(
     charts: list[ChartImage],
     target_model: str,
     artifacts_table: pd.DataFrame | None = None,
+    gate: tuple[pd.DataFrame, dict] | None = None,
 ) -> ScenarioReport:
+    """`scored` may carry typed-verification columns (score_typed_golden_set);
+    `gate` is release_gate's (table, stats). Both are optional, so a caller
+    that only scores lexically (Drift Detection) gets the original report."""
+    typed = "typed_pass" in scored.columns
     overall_n = len(scored)
     overall_pass_rate = scored["passed"].mean()
     overall_avg_score = scored["score"].mean()
@@ -399,6 +505,13 @@ def build_report(
             "No task scored below the 0.70 threshold this run, so there was nothing for the independent judge to review."
         )
     )
+    if typed and gate is not None:
+        executive_summary += (
+            f" Typed verification, which extracts each answer and checks it by rule, scored "
+            f"{scored['typed_pass'].mean():.0%} correct. On {overall_n} questions that supports a lower bound of "
+            f"only {gate[1]['gate_lo']:.0%}, so the release gate flags every use tier: the evidence is too thin, "
+            "not the answers wrong."
+        )
 
     return ScenarioReport(
         scenario_name="Intended Performance",
@@ -424,7 +537,11 @@ def build_report(
             "task scoring below the 0.70 pass threshold gets an LLM-judge second opinion (same-"
             "model-family caveat noted below) rather than being taken at face value. **Metrics:** "
             "`short_answer_qa` primary score (`max(exact_match, 0.65·token_f1 + 0.35·semantic_similarity)`) "
-            "plus `llm_judge_correctness` as the sub-threshold second opinion."
+            "plus `llm_judge_correctness` as the sub-threshold second opinion. **Primary score from this "
+            "version on:** typed verification (`reporting/typed_verification.py`, shared with methods demo "
+            "M1): extract the answer each response commits to, check it by rule against a typed answer key; "
+            "the verdict uses the shared release gate (`reporting/release_gate.py`): a lower bound counted "
+            "in questions against thresholds set by use."
         ),
         data_sections=[
             DataSection(
@@ -438,20 +555,29 @@ def build_report(
                 ),
             ),
         ],
-        key_metrics=[
-            Metric(value=f"{overall_avg_score:.2f}", label="Avg score", sublabel=f"n={overall_n}"),
-            Metric(value=f"{overall_pass_rate:.0%}", label="Pass rate"),
+        key_metrics=([
+            Metric(value=f"{scored['typed_pass'].mean():.0%}", label="Correct (typed verification)",
+                   sublabel=f"n={overall_n}"),
+            Metric(value=f"{gate[1]['gate_lo']:.0%}", label="Release-gate lower bound",
+                   sublabel="each question one observation"),
+        ] if typed and gate is not None else []) + [
+            Metric(value=f"{overall_avg_score:.2f}", label="Avg lexical score", sublabel=f"n={overall_n}"),
+            Metric(value=f"{overall_pass_rate:.0%}", label="Pass rate (lexical)"),
             Metric(value=str(n_judged), label="Sub-threshold tasks reviewed by judge"),
             Metric(value=str(n_upgraded), label="Confirmed scoring-metric artifacts"),
             Metric(value=str(n_confirmed_wrong), label="Confirmed genuine misses"),
         ],
-        results_tables=[
+        results_tables=(
+            ([("Three scorers on the same answers", scorer_comparison(scored, judged_subset))]
+             + ([("Release gate", gate[0])] if gate is not None else []) if typed else [])
+            + [
             ("Golden set results", scored[["task_id", "subcategory", "trap_type", "expected_output", "actual_output", "score", "passed"]]),
             ("Judge review of sub-threshold tasks", judged_subset[REVIEW_COLS] if n_judged else judged_subset),
-        ],
+        ]),
         charts=charts,
         executive_summary=executive_summary,
-        observations=_build_observations(scored, judged_subset),
+        observations=(_typed_observations(scored, judged_subset, gate[1]) if typed and gate is not None else [])
+        + _build_observations(scored, judged_subset),
         high_risk_cases=_high_risk_cases(scored, judged_subset),
         next_steps=_build_next_steps(scored, judged_subset),
         artifacts_table=artifacts_table,

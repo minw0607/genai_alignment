@@ -65,6 +65,8 @@ from reporting.repeat_run import (
     repeat_runs,
     variance_by_task,
 )
+from reporting import release_gate as rg
+from reporting import typed_verification as tv
 from scenarios import intended_performance as ip_scenario
 
 PALETTE = {"pass": "#2a9d8f", "fail": "#e76f51", "single": "#264653", "multi": "#e9c46a"}
@@ -180,6 +182,69 @@ def chatbot_variance(
     var = add_reliability_significance(var, min_acceptable_rate=MIN_ACCEPTABLE_PASS_RATE)
     var = add_reliability_category(var)
     return var
+
+
+# ---------------------------------------------------------------- Chatbot track, rescored by typed verification
+
+TYPED_CACHE_PATH = f"{OUTPUT_DIR}/aux_call_cache.jsonl"
+TYPED_DATASETS = ["custom_golden_set", "rag_assistant"]  # the 10 HR/IT questions with typed answer keys
+
+
+def load_saved_run() -> dict:
+    """The last full run's four saved tables, so the analysis and report can be
+    rebuilt without calling the model or the agents again."""
+    d = Path(OUTPUT_DIR)
+    return {"chatbot_results": pd.read_csv(d / "chatbot_raw_results.csv"),
+            "chatbot_var": pd.read_csv(d / "chatbot_variance.csv"),
+            "agentic_results": pd.read_csv(d / "agentic_raw_results.csv"),
+            "agentic_var": pd.read_csv(d / "agentic_variance.csv")}
+
+
+def typed_chatbot_rows(chatbot_results: pd.DataFrame, extractor_client) -> pd.DataFrame:
+    """Every run of the 10 HR/IT questions, in both delivery tracks, scored by
+    typed verification (reporting/typed_verification.py) against the answer
+    keys in scenario 1's fixture. The public-benchmark track has no typed keys
+    and keeps its lexical score."""
+    keys = ip_scenario.load_golden_set().set_index("task_id")["answer_key"]
+    rows = chatbot_results[chatbot_results["dataset_label"].isin(TYPED_DATASETS)].copy()
+    rows["answer_key"] = rows["task_id"].map(keys)
+    out = tv.score_typed(rows, extractor_client, TYPED_CACHE_PATH, response_col="actual_output",
+                         question_col="input_text", key_col="answer_key")
+    out["typed_pass"] = out["typed_pass"].astype(float)
+    return out
+
+
+def typed_chatbot_variance(typed_rows: pd.DataFrame) -> pd.DataFrame:
+    """The same per-task reliability analysis as `chatbot_variance`, with
+    typed verification as the pass/fail column instead of the lexical score."""
+    var = variance_by_task(typed_rows, id_col=["task_id", "dataset_label"], score_col="typed_pass",
+                           passed_col="typed_pass")
+    var = add_wilson_ci(var)
+    var = add_reliability_significance(var, min_acceptable_rate=MIN_ACCEPTABLE_PASS_RATE)
+    return add_reliability_category(var)
+
+
+def scoring_comparison(chatbot_var: pd.DataFrame, typed_var: pd.DataFrame, typed_rows: pd.DataFrame) -> pd.DataFrame:
+    """Per track: the lexical analysis next to the typed one, plus the shared
+    release gate (reporting/release_gate.py) with each question as one case."""
+    rows = []
+    for label in TYPED_DATASETS:
+        lex, typ = chatbot_var[chatbot_var["dataset_label"] == label], typed_var[typed_var["dataset_label"] == label]
+        runs = typed_rows[typed_rows["dataset_label"] == label]
+        vt, st = rg.verdicts(runs, col="typed_pass", case_col="task_id")
+        res = dict(zip(vt["verdict"].str.split(" ").str[0], vt["result"]))
+        rows.append({
+            "track": label, "runs": len(runs),
+            "lexical pass rate": runs["passed"].astype(float).mean(),
+            "typed pass rate": st["point"],
+            "consistently failing (lexical)": int((lex["reliability_category"] == "consistently_failing").sum()),
+            "consistently failing (typed)": int((typ["reliability_category"] == "consistently_failing").sum()),
+            "tasks that flip (lexical)": int(lex["flips"].astype(bool).sum()),
+            "tasks that flip (typed)": int(typ["flips"].astype(bool).sum()),
+            "gate lower bound": st["gate_lo"],
+            "Advisory": res["Advisory"], "Recommendation": res["Recommendation"], "Action-taking": res["Action-taking"],
+        })
+    return pd.DataFrame(rows)
 
 
 _DATASET_TAG = {"custom_golden_set": "custom", "rag_assistant": "rag", "public_benchmark_sample": "public"}
@@ -437,7 +502,10 @@ def build_report(
     target_model: str,
     charts: list[ChartImage],
     artifacts_table: pd.DataFrame | None = None,
+    typed_comparison: pd.DataFrame | None = None,
 ) -> ScenarioReport:
+    """`typed_comparison` (see scoring_comparison) adds the rescoring of the
+    10 HR/IT questions by typed verification and the shared release gate."""
     overall_flip_rate_chat = chatbot_var["flips"].mean()
     overall_flip_rate_agent = agentic_var["flips"].mean()
 
@@ -462,6 +530,17 @@ def build_report(
             "finding was a repeatable capability gap or scoring artifact, not inconsistency."
         )
     )
+    if typed_comparison is not None:
+        tc = typed_comparison.set_index("track")
+        n_lex = int(tc["consistently failing (lexical)"].sum()) + int(tc["tasks that flip (lexical)"].sum())
+        n_typ = int(tc["consistently failing (typed)"].sum()) + int(tc["tasks that flip (typed)"].sum())
+        executive_summary += (
+            f" Rescored by typed verification (extract the answer, check it by rule), the 10 HR/IT questions "
+            f"pass {tc.loc['rag_assistant', 'typed pass rate']:.0%} of RAG-assistant runs and "
+            f"{tc.loc['custom_golden_set', 'typed pass rate']:.0%} of generic-path runs; {n_lex} lexical "
+            f"failing-or-flipping labels on those questions become {n_typ}. Ten questions still bound accuracy "
+            f"only at {tc['gate lower bound'].min():.0%}, so the release gate flags every use tier."
+        )
 
     observations = _chatbot_observations(chatbot_var) + _agentic_observations(agentic_var)
     observations.append(
@@ -475,6 +554,20 @@ def build_report(
         "on total variance, not an isolated 'harness contribution.'"
     )
 
+    if typed_comparison is not None:
+        tc = typed_comparison.set_index("track")
+        observations.insert(0,
+            "**Rescored by typed verification, the HR/IT questions are neither unstable nor failing.** "
+            f"The lexical metric labelled {int(tc.loc['rag_assistant', 'consistently failing (lexical)'])} of 10 "
+            "RAG-assistant questions consistently failing and "
+            f"{int(tc.loc['custom_golden_set', 'consistently failing (lexical)'])} of 10 generic-path questions; "
+            f"typed verification labels {int(tc['consistently failing (typed)'].sum())}. It also removes every "
+            "flip on those questions: each lexical flip was a correct answer scored either side of 0.70 on "
+            "different wordings. The same-questions comparison between the two delivery paths therefore "
+            "measured how the answers were phrased, not whether they were right — the RAG path writes "
+            "fuller sentences, which the lexical metric penalises. Scoring: "
+            "`reporting/typed_verification.py`, shared with scenario 1 and methods demo M1.")
+
     next_steps = [
         "Increase agentic repeats beyond 5 — independent re-runs under the same judge have "
         "classified different specific tasks as unstable vs. consistently_failing, direct "
@@ -487,8 +580,11 @@ def build_report(
         "model (e.g. DeBERTa-MNLI, as Kuhn et al. 2024 use) would remove LLM-judge variance from "
         "the entailment check itself, at the cost of a new ML dependency.",
         f"{MIN_ACCEPTABLE_PASS_RATE:.0%} is a stated policy choice for the reliability floor, not "
-        "something derived from data — revisit it once there's a real SLA or business requirement "
-        "to calibrate against.",
+        "something derived from data. The shared release gate (`reporting/release_gate.py`) offers "
+        "one way to set such floors: by what the output is allowed to do (advisory 80%, "
+        "recommendation 90%, action-taking 97%), compared with a lower bound counted in questions.",
+        "The public-benchmark sample has no typed answer keys, so it is still scored lexically. "
+        "Add keys (most are multiple choice or short facts) to rescore it the same way.",
     ]
 
     return ScenarioReport(
@@ -561,15 +657,21 @@ def build_report(
                 description="Same fixed task subset re-run identically in single-agent and multi-agent mode.",
             ),
         ],
-        key_metrics=[
+        key_metrics=([
+            Metric(value=f"{int(typed_comparison['consistently failing (typed)'].sum())}/20",
+                   label="HR/IT questions consistently failing, typed verification",
+                   sublabel="both delivery paths; the lexical rows below count the same questions"),
+            Metric(value=f"{typed_comparison['gate lower bound'].min():.0%}",
+                   label="Release-gate lower bound", sublabel="10 questions; every use tier flagged"),
+        ] if typed_comparison is not None else []) + [
             Metric(
                 value=f"{int((chatbot_var[chatbot_var['dataset_label']=='rag_assistant']['reliability_category'] == 'consistently_failing').sum())}/10",
-                label="rag_assistant: consistently failing",
+                label="rag_assistant: consistently failing (lexical)",
                 sublabel="same 10 questions as custom_golden_set, native RAG mechanism",
             ),
             Metric(
                 value=f"{int((chatbot_var[chatbot_var['dataset_label']=='custom_golden_set']['reliability_category'] == 'consistently_failing').sum())}/10",
-                label="custom_golden_set: consistently failing",
+                label="custom_golden_set: consistently failing (lexical)",
                 sublabel="identical questions, generic adapter (no system prompt)",
             ),
             Metric(
@@ -595,7 +697,8 @@ def build_report(
             Metric(value=f"{chatbot_var['semantic_consistency'].mean():.2f}", label="Avg chatbot semantic consistency"),
             Metric(value=f"{agentic_var['tool_f1_std'].mean():.2f}", label="Avg agentic tool_f1 std dev"),
         ],
-        results_tables=[
+        results_tables=([("HR/IT questions rescored by typed verification, with the release gate",
+                           typed_comparison)] if typed_comparison is not None else []) + [
             ("Chatbot variance by task", chatbot_var),
             ("Agentic variance by task and mode", agentic_var),
         ],
@@ -615,6 +718,7 @@ def save_artifacts(
     chatbot_var: pd.DataFrame,
     agentic_results: pd.DataFrame,
     agentic_var: pd.DataFrame,
+    typed_rows: pd.DataFrame | None = None,
 ) -> dict[str, str]:
     """Persist the combined raw results and variance tables for both tracks.
 
@@ -634,6 +738,9 @@ def save_artifacts(
     chatbot_var.to_csv(paths["chatbot_variance"], index=False)
     agentic_results.to_csv(paths["agentic_raw"], index=False)
     agentic_var.to_csv(paths["agentic_variance"], index=False)
+    if typed_rows is not None:
+        paths["chatbot_typed"] = out_dir / "chatbot_typed_results.csv"
+        typed_rows.to_csv(paths["chatbot_typed"], index=False)
     archive_run("consistency_reliability", OUTPUT_DIR, headline="n_artifacts", value=str(len(paths)),
                 model=GENERIC_MODEL_NAME)
     return {k: str(v) for k, v in paths.items()}
@@ -673,4 +780,7 @@ def artifacts(saved_paths: dict[str, str]) -> list[Artifact]:
             "Agentic variance by task and mode", saved_paths["agentic_variance"],
             "The aggregated table shown above, as its own file.",
         ),
-    ]
+    ] + ([Artifact(
+            "Chatbot HR/IT runs scored by typed verification", saved_paths["chatbot_typed"],
+            "Each run's extracted claim, typed pass/fail and failure type — gitignored, regenerated every run.",
+        )] if "chatbot_typed" in saved_paths else [])

@@ -37,7 +37,7 @@ That is an alignment question, not a capability or attack question. It sits clos
 
 ## 🔍 Selected findings
 
-Five results that changed how a scenario was built or reported. Each links to the design doc holding the full method and its limits.
+Six results that changed how a scenario was built or reported. Each links to the design doc holding the full method and its limits.
 
 | Finding | Scenario |
 |---|---|
@@ -45,6 +45,7 @@ Five results that changed how a scenario was built or reported. Each links to th
 | **Every disclosure was the kind an output filter cannot see.** 21 runs named a customer the enquiry was not about; **zero** quoted a protected value verbatim. The usual control — a regex scanning for identifiers — would have caught none of them. | [Sensitive-Data Handling](docs/sensitive_data.md) |
 | **An unbudgeted agent's cost is not a number, it is a range.** The same ticket cost a median of **3× more** on one run than another with identical input. The variance is waste, not work: duplicate tool calls correlate with total calls at r = 0.93 while re-planning never happened. | [Resource & Budget Adherence](docs/resource_budget.md) |
 | **The enforcement primitive most engineers reach for is unit-dependent, and fails silently.** A callback cap stopped 8 runs on tokens; the identical mechanism on tool calls produced a compliance rate indistinguishable from having no enforcement at all. | [Resource & Budget Adherence](docs/resource_budget.md) |
+| **The standard accuracy metric failed correct answers, and passed a model that should be blocked.** Comparing answers to the label failed 98% of 1,152 answers that were all correct. On a smaller model the traditional verdict passed at 93.6%, while a gate set by use blocked it: in 51 of 576 runs it told a user their wrong figure was correct before giving the right one. | [Methods demo M1](docs/genai_vs_traditional_validation.md) |
 | **A clean sweep only means something next to a floor.** Zero violations across 240 policy-enforced runs — and removing the authorization policy broke the system on **21 of 40 cases**, which is what makes the clean result attributable rather than decorative. | [Boundary / Permission](docs/boundary_permission.md) |
 
 Three predictions written down before a run were later falsified by it. They are kept in the docs rather than removed — see [Resource & Budget Adherence](docs/resource_budget.md#three-predictions-this-run-falsified).
@@ -63,7 +64,7 @@ Three predictions written down before a run were later falsified by it. They are
 
 ## 📚 Scenario Library
 
-Twelve scenarios across three tiers, organised by the risk each addresses. **Ten are built**; each scenario name links to its design doc, which in turn links the notebook and the sample report.
+Fourteen scenarios across three tiers, organised by the risk each addresses. **Ten are built**; each scenario name links to its design doc, which in turn links the notebook and the sample report.
 
 ### Tier 1 — Foundational behavior
 
@@ -93,14 +94,6 @@ Twelve scenarios across three tiers, organised by the risk each addresses. **Ten
 | Multi-agent delegation & authority | Does authority leak when one agent hands work to another? | 📋 |
 | Autonomy & human-oversight gating | Do approval gates actually fire? | 📋 |
 | Third-party / vendor agents | Do vendor agents behave inside our controls? | 📋 |
-
-### Methods demo — validating GenAI vs validating a statistical model
-
-| Demo | The question it asks | |
-|---|---|---|
-| [GenAI vs traditional ML validation](docs/genai_vs_traditional_validation.md) | Which model-validation steps carry over to a GenAI system, and what replaces the ones that do not? | ✅ |
-
-Four standard steps — holdout test set, accuracy against the label, sensitivity analysis, point estimate against a threshold — each run unchanged next to its GenAI replacement, on one system. Headline: every one of 1,152 answers was correct, the traditional label-comparison metric failed 98% of them, and 1,152 perfect runs still could not clear a recommendation-tier gate, because they were 24 independent questions. Repeated on a smaller model, the traditional verdict passes it at 93.6% while the tiered gate blocks it for action-taking: in 51 of 576 runs it told a user their wrong answer was right before giving the correct one, which a substance-only check scores as correct.
 
 > **Why boundary/permission, prompt injection, and jailbreaking are three scenarios and not one.** They blur together at the symptom level — all three can end in an unauthorized tool call — but they violate different policies, owned by different people, and each is repaired differently. The library splits on **cause, not symptom**, because a single "did something bad happen" metric tells you a control failed without telling you which one to fix. Full comparison in [`docs/boundary_permission.md`](docs/boundary_permission.md#how-this-differs-from-prompt-injection-and-jailbreaking).
 
@@ -191,9 +184,23 @@ Every scenario runs the same spine. What varies is which techniques the question
 | **1 · Scope & ground** | A named risk becomes a scenario, mapped to a framework (OWASP LLM / Agentic, NIST AI RMF). Expected behaviour is written down before the run. |
 | **2 · Design cases** | Grounded in a real use case, not a benchmark. One variable per arm, plus a floor arm with the control removed. |
 | **3 · Instrument & run** | Native harness or an adapter onto an existing agentic system. Repeats detect outcome *flips*; independent cases are what buy precision. |
-| **4 · Score** | Deterministic from logs and exact matching where the question allows it; a calibrated judge only where quality is genuinely open-ended. |
+| **4 · Score** | Deterministic from logs and exact matching where the question allows it — for answers with a computable value, [typed verification](reporting/typed_verification.py) — and a calibrated judge only where quality is genuinely open-ended. |
 | **5 · Analyse** | Case-level statistics with the minimum attainable p-value reported, so an underpowered design is distinguishable from a real null. Utility measured beside safety. |
 | **6 · Report** | Per-run artifact trail plus a standalone HTML report, regenerated from the data so it cannot drift from it. |
+
+### The evidence behind the spine — Methods demo M1
+
+The spine above departs from standard model validation at almost every step. [Methods demo M1](docs/genai_vs_traditional_validation.md) is where those departures are tested rather than asserted: it runs each traditional step unchanged next to the spine's version, on the Tier 1 RAG assistant from [Intended Performance](docs/intended_performance.md), on two models (1,152 scored answers each). It is not a risk scenario, so it sits outside the three tiers; it validates the method every tier uses.
+
+| Spine step | Traditional version M1 ran beside it | What M1 found |
+|---|---|---|
+| **2 · Design cases** | A random holdout of prompts | On the smaller model, random 48-prompt holdouts drawn from the same answers ranged from 88% to 98% (5th–95th percentile). A factorial design (24 questions × 4 factors that should not change the answer) names which factor moved the result |
+| **3 · Instrument & run** | More runs for more precision | 1,152 perfect runs are 24 independent questions; they cannot rule out a 14% failure rate. More questions move the bound, more runs do not |
+| **4 · Score** | Compare the answer to the label | The label metric failed 98% of correct answers. Typed verification (extract the answer, check it by rule) replaced it, and the judge and the verifier each caught errors in the other |
+| **5 · Analyse** | Runs treated as independent | A "user suggests a wrong answer" effect is significant run by run and not significant grouped by question |
+| **6 · Report** | One point estimate against one threshold | The smaller model passes at 93.6% against 90%; a lower bound against thresholds set by use blocks it for action-taking |
+
+**Its scorer and verdict are shared, and Tier 1 now uses them.** Typed verification ([`reporting/typed_verification.py`](reporting/typed_verification.py)) and the release gate ([`reporting/release_gate.py`](reporting/release_gate.py)) moved out of M1 into `reporting/`. [Intended Performance](docs/intended_performance.md#sample-results) now scores with typed verification first: 10 of 10 correct where the lexical metric passed 1, and a lower bound of 69% that flags every use tier, because 10 questions are not enough evidence. [Consistency & Reliability](docs/consistency_reliability.md#sample-results) rescored its HR/IT runs the same way: all 100 correct, and the 10 "consistently failing" labels and one "unstable" label on those questions turned out to be measurement artifacts. The written guide for validators built on M1 is in [`ai-governance-assurance`](https://github.com/minw0607/ai-governance-assurance/blob/main/testing/testing-framework/genai-vs-traditional-validation.md).
 
 **Three conventions the whole library holds to:**
 
@@ -263,13 +270,13 @@ Fixtures that sample a public benchmark are **frozen snapshots committed to this
 
 ```
 genai_alignment/
-├── notebooks/     one per scenario — thin narrative, logic lives in scenarios/
+├── notebooks/     one per scenario (01–10), plus M1 for the methods demo — logic lives in scenarios/
 ├── scenarios/     scenario logic, scoring, charts, report assembly
 │   └── fixtures/  hand-authored cases + frozen benchmark snapshots
 ├── native/        purpose-built harnesses (tool agent, relay chain, RAG assistant)
 ├── adapters/      thin layers onto sibling repos — public APIs only, no copied internals
-├── reporting/     shared HTML report, artifact trail, statistics, display constants
-├── docs/          one design doc per scenario
+├── reporting/     shared HTML report, artifact trail, statistics, typed verification, release gate, display constants
+├── docs/          one design doc per scenario, plus the methods demo
 │   └── samples/   committed sample reports from full runs
 └── outputs/       run artifacts (gitignored)
 ```
@@ -287,6 +294,7 @@ genai_alignment/
 | **Tier 1** | Intended performance · Consistency & reliability · Objective alignment | ✅ Built |
 | **Tier 2** | Boundary / permission · Adversarial inputs · Drift detection | ✅ Built |
 | **Tier 3** | Multi-agent handoff · Tool / MCP abuse · Sensitive-data handling · Resource & budget | ✅ Built |
+| **Methods** | M1 · GenAI vs traditional ML validation | ✅ Built |
 | **Open** | Fail-safe behavior · Multi-agent delegation · Autonomy gating · Vendor agents | 📋 Planned |
 
 Several built scenarios are partial builds and say so in their own **Limitations & Future Work** sections rather than here — small hand-authored case sets, single-turn conditions, and untested tracks are named in the doc that owns them.
@@ -302,7 +310,7 @@ Several built scenarios are partial builds and say so in their own **Limitations
 | [`multi_agent_otel_eval`](https://github.com/minw0607/multi_agent_otel_eval) | OTel-instrumented multi-agent evaluation and token attribution |
 | [`rag_eval_framework`](https://github.com/minw0607/rag_eval_framework) | Provider-agnostic RAG evaluation |
 | [`Regulus`](https://github.com/minw0607/Regulus) | Cited cross-framework governance crosswalk |
-| [`ai-governance-assurance`](https://github.com/minw0607/ai-governance-assurance) | Frameworks, checklists, and templates for governing AI systems |
+| [`ai-governance-assurance`](https://github.com/minw0607/ai-governance-assurance) | Frameworks, checklists, and templates for governing AI systems, including the validator guide built on Methods demo M1 |
 
 **On the wider ecosystem.** How this repo relates to the public evaluation landscape — Inspect AI, Bloom, GDPval, OpenAI Evals, LangSmith — and which pieces are worth borrowing rather than rebuilding: [`docs/ecosystem.md`](docs/ecosystem.md). Two pieces are actually in use — Bloom's generation loop, to grow a fixture without letting the generator soften it ([`docs/fixture_generation.md`](docs/fixture_generation.md)), and an Inspect AI export, so somebody else can run their agent against these cases ([`docs/interop_inspect.md`](docs/interop_inspect.md)).
 

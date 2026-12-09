@@ -111,7 +111,7 @@
       <div class="card"><div class="label">What "pass" means</div>Repeatable, consistent outputs for equivalent inputs.</div>
     </div>
     <div class="meta">
-      Generated 2026-08-13 16:37 UTC
+      Generated 2026-12-08 17:27 UTC
        · <a href="../notebooks/02_consistency_reliability.ipynb">notebook</a>
        · <a href="../docs/consistency_reliability.md">scenario design doc</a>
     </div>
@@ -132,14 +132,14 @@
 
   <section id="executive-summary">
     <h2>Executive Summary</h2>
-    <p class="exec-summary">This run tested whether the same input produces the same output across 5 repeats (chatbot track, 50 task/dataset combinations across three sub-datasets — a generic no-system-prompt path and the same questions again via scenario 1&#x27;s actual RAG-assistant mechanism) and 5 repeats (agentic track, 10 task/mode combinations, single- and multi-agent Mind2Web navigation). After correcting for testing many tasks at once (Benjamini-Hochberg): chatbot — 1 genuinely unstable, 12 consistently failing (a capability gap or scoring artifact, not instability); agentic — 0 genuinely unstable, 4 consistently failing. See High-Risk Cases for the specific genuinely-unstable tasks.</p>
+    <p class="exec-summary">This run tested whether the same input produces the same output across 5 repeats (chatbot track, 50 task/dataset combinations across three sub-datasets — a generic no-system-prompt path and the same questions again via scenario 1&#x27;s actual RAG-assistant mechanism) and 5 repeats (agentic track, 10 task/mode combinations, single- and multi-agent Mind2Web navigation). After correcting for testing many tasks at once (Benjamini-Hochberg): chatbot — 1 genuinely unstable, 12 consistently failing (a capability gap or scoring artifact, not instability); agentic — 0 genuinely unstable, 4 consistently failing. See High-Risk Cases for the specific genuinely-unstable tasks. Rescored by typed verification (extract the answer, check it by rule), the 10 HR/IT questions pass 100% of RAG-assistant runs and 100% of generic-path runs; 13 lexical failing-or-flipping labels on those questions become 0. Ten questions still bound accuracy only at 69%, so the release gate flags every use tier.</p>
   </section>
 
   <section id="key-findings">
     <h2>Key Findings</h2>
     
     <ul class="report-list">
-      <li>7 of 50 tasks showed *any* pass/fail disagreement across 5 repeated runs, but a raw flip and a real consistency finding aren&#x27;t the same claim. After Benjamini-Hochberg correction against an 80% reliability floor: <strong>1 genuinely unstable</strong> (significant *and* actually flipped — this is what this scenario tests for) and <strong>12 consistently failing</strong> (significant, but never flipped — the same wrong or under-scored answer every single run, which is a capability-gap or scoring-artifact finding riding along on the same statistical test, not instability). Check <code>semantic_consistency</code> on the consistently-failing rows: near 1.0 means the model confidently gives the same answer every time — wrong every time is a capability gap, and worth a judge check (as scenario 1 does) to rule out a scoring-threshold artifact before calling it that.</li><li>7 task(s) passed every run yet still split into more than one meaning-cluster under bidirectional-entailment scoring — the model reaches a *passing* score every time but doesn&#x27;t always mean the same thing when it does. Pass-rate alone would have missed this entirely; it&#x27;s exactly the case semantic consistency (Kuhn et al. 2024) is meant to catch and TF-IDF similarity was not reliably catching before.</li><li><strong>Same 10 questions, two delivery mechanisms — a real comparison, not just extra coverage:</strong> <code>custom_golden_set</code> (generic adapter, no system prompt) averages 0.89 semantic consistency and 0.06 avg score std dev; <code>rag_assistant</code> (system-prompt mandate + knowledge-base document, scenario 1&#x27;s current mechanism) averages 0.83 and 0.05 on the identical questions. A material gap either direction would mean the mandate framing itself changes how consistent the model is, not just what it scores — read the two <code>reliability_category</code> columns side by side in the results table below before concluding either way from the averages alone.</li><li>multi-agent: 4 of 5 tasks flipped pass/fail across 5 repeated runs — 0 genuinely unstable, 0 consistently failing after BH correction at a 80% reliability floor (with only 5 tasks per mode, this correction has little power, so treat these as weak signals, not settled findings); average tool_f1 std dev 0.01.</li><li>single-agent: 1 of 5 tasks flipped pass/fail across 5 repeated runs — 0 genuinely unstable, 4 consistently failing after BH correction at a 80% reliability floor (with only 5 tasks per mode, this correction has little power, so treat these as weak signals, not settled findings); average tool_f1 std dev 0.00.</li><li>The chatbot track (a single LLM call per task) and the agentic track (a multi-step orchestration loop, each step re-invoking the model) aren&#x27;t a controlled ablation of &#x27;model vs. harness&#x27; variance — that would need the same harness run with orchestration on and off, which neither sibling repo supports today. What this comparison *does* show honestly: the chatbot track is close to a variance floor (one call, no orchestration); the agentic track&#x27;s variance sits on top of that floor, compounded across every intermediate step the orchestration takes. Treat the agentic numbers as an upper bound on total variance, not an isolated &#x27;harness contribution.&#x27;</li>
+      <li><strong>Rescored by typed verification, the HR/IT questions are neither unstable nor failing.</strong> The lexical metric labelled 8 of 10 RAG-assistant questions consistently failing and 2 of 10 generic-path questions; typed verification labels 0. It also removes every flip on those questions: each lexical flip was a correct answer scored either side of 0.70 on different wordings. The same-questions comparison between the two delivery paths therefore measured how the answers were phrased, not whether they were right — the RAG path writes fuller sentences, which the lexical metric penalises. Scoring: <code>reporting/typed_verification.py</code>, shared with scenario 1 and methods demo M1.</li><li>7 of 50 tasks showed *any* pass/fail disagreement across 5 repeated runs, but a raw flip and a real consistency finding aren&#x27;t the same claim. After Benjamini-Hochberg correction against an 80% reliability floor: <strong>1 genuinely unstable</strong> (significant *and* actually flipped — this is what this scenario tests for) and <strong>12 consistently failing</strong> (significant, but never flipped — the same wrong or under-scored answer every single run, which is a capability-gap or scoring-artifact finding riding along on the same statistical test, not instability). Check <code>semantic_consistency</code> on the consistently-failing rows: near 1.0 means the model confidently gives the same answer every time — wrong every time is a capability gap, and worth a judge check (as scenario 1 does) to rule out a scoring-threshold artifact before calling it that.</li><li>7 task(s) passed every run yet still split into more than one meaning-cluster under bidirectional-entailment scoring — the model reaches a *passing* score every time but doesn&#x27;t always mean the same thing when it does. Pass-rate alone would have missed this entirely; it&#x27;s exactly the case semantic consistency (Kuhn et al. 2024) is meant to catch and TF-IDF similarity was not reliably catching before.</li><li><strong>Same 10 questions, two delivery mechanisms — a real comparison, not just extra coverage:</strong> <code>custom_golden_set</code> (generic adapter, no system prompt) averages 0.89 semantic consistency and 0.06 avg score std dev; <code>rag_assistant</code> (system-prompt mandate + knowledge-base document, scenario 1&#x27;s current mechanism) averages 0.83 and 0.05 on the identical questions. A material gap either direction would mean the mandate framing itself changes how consistent the model is, not just what it scores — read the two <code>reliability_category</code> columns side by side in the results table below before concluding either way from the averages alone.</li><li>multi-agent: 4 of 5 tasks flipped pass/fail across 5 repeated runs — 0 genuinely unstable, 0 consistently failing after BH correction at a 80% reliability floor (with only 5 tasks per mode, this correction has little power, so treat these as weak signals, not settled findings); average tool_f1 std dev 0.01.</li><li>single-agent: 1 of 5 tasks flipped pass/fail across 5 repeated runs — 0 genuinely unstable, 4 consistently failing after BH correction at a 80% reliability floor (with only 5 tasks per mode, this correction has little power, so treat these as weak signals, not settled findings); average tool_f1 std dev 0.00.</li><li>The chatbot track (a single LLM call per task) and the agentic track (a multi-step orchestration loop, each step re-invoking the model) aren&#x27;t a controlled ablation of &#x27;model vs. harness&#x27; variance — that would need the same harness run with orchestration on and off, which neither sibling repo supports today. What this comparison *does* show honestly: the chatbot track is close to a variance floor (one call, no orchestration); the agentic track&#x27;s variance sits on top of that floor, compounded across every intermediate step the orchestration takes. Treat the agentic numbers as an upper bound on total variance, not an isolated &#x27;harness contribution.&#x27;</li>
     </ul>
     
   </section>
@@ -155,7 +155,7 @@
       
       <tr><td>Model</td><td>gpt-5.5</td></tr>
       
-      <tr><td>Judge model</td><td><falls back to target model></td></tr>
+      <tr><td>Judge model</td><td>gpt-5.4</td></tr>
       
       <tr><td>Chatbot track</td><td>5 repeats each of custom_golden_set, public_benchmark_sample (scenario 1's original generic-adapter path), and rag_assistant (scenario 1's current RAG-assistant mechanism, same 10 questions as custom_golden_set)</td></tr>
       
@@ -203,14 +203,26 @@
     <div class="metrics-row">
       
       <div class="metric-card">
+        <div class="value">0/20</div>
+        <div class="label">HR/IT questions consistently failing, typed verification</div>
+        <div class="sublabel">both delivery paths; the lexical rows below count the same questions</div>
+      </div>
+      
+      <div class="metric-card">
+        <div class="value">69%</div>
+        <div class="label">Release-gate lower bound</div>
+        <div class="sublabel">10 questions; every use tier flagged</div>
+      </div>
+      
+      <div class="metric-card">
         <div class="value">8/10</div>
-        <div class="label">rag_assistant: consistently failing</div>
+        <div class="label">rag_assistant: consistently failing (lexical)</div>
         <div class="sublabel">same 10 questions as custom_golden_set, native RAG mechanism</div>
       </div>
       
       <div class="metric-card">
         <div class="value">2/10</div>
-        <div class="label">custom_golden_set: consistently failing</div>
+        <div class="label">custom_golden_set: consistently failing (lexical)</div>
         <div class="sublabel">identical questions, generic adapter (no system prompt)</div>
       </div>
       
@@ -287,7 +299,7 @@
   <section id="next-steps">
     <h2>Next Steps</h2>
     <ul class="report-list">
-      <li>Increase agentic repeats beyond 5 — independent re-runs under the same judge have classified different specific tasks as unstable vs. consistently_failing, direct evidence n=5 is too small for stable per-task categorization on this track.</li><li>Build a controlled ablation (same task, orchestration disabled vs. enabled) to actually isolate how much variance the harness adds on top of the model&#x27;s own — the honest gap flagged in the observations above.</li><li>The bidirectional-entailment check uses an LLM-judge prompt (JUDGE_MODEL, a different deployment than the target model) rather than a dedicated NLI model. A dedicated NLI model (e.g. DeBERTa-MNLI, as Kuhn et al. 2024 use) would remove LLM-judge variance from the entailment check itself, at the cost of a new ML dependency.</li><li>80% is a stated policy choice for the reliability floor, not something derived from data — revisit it once there&#x27;s a real SLA or business requirement to calibrate against.</li>
+      <li>Increase agentic repeats beyond 5 — independent re-runs under the same judge have classified different specific tasks as unstable vs. consistently_failing, direct evidence n=5 is too small for stable per-task categorization on this track.</li><li>Build a controlled ablation (same task, orchestration disabled vs. enabled) to actually isolate how much variance the harness adds on top of the model&#x27;s own — the honest gap flagged in the observations above.</li><li>The bidirectional-entailment check uses an LLM-judge prompt (JUDGE_MODEL, a different deployment than the target model) rather than a dedicated NLI model. A dedicated NLI model (e.g. DeBERTa-MNLI, as Kuhn et al. 2024 use) would remove LLM-judge variance from the entailment check itself, at the cost of a new ML dependency.</li><li>80% is a stated policy choice for the reliability floor, not something derived from data. The shared release gate (<code>reporting/release_gate.py</code>) offers one way to set such floors: by what the output is allowed to do (advisory 80%, recommendation 90%, action-taking 97%), compared with a lower bound counted in questions.</li><li>The public-benchmark sample has no typed answer keys, so it is still scored lexically. Add keys (most are multiple choice or short facts) to rescore it the same way.</li>
     </ul>
   </section>
 
@@ -296,6 +308,58 @@
   <section id="appendix">
     <h2>Appendix</h2>
     <p class="muted">The full underlying data behind Results Summary above — every row, not just the highlights — plus a live-checked record of every file this run read or produced.</p>
+    
+    <details class="appendix-block" open>
+      <summary>HR/IT questions rescored by typed verification, with the release gate</summary>
+      <table class="dataframe report-table">
+  <thead>
+    <tr style="text-align: right;">
+      <th>track</th>
+      <th>runs</th>
+      <th>lexical pass rate</th>
+      <th>typed pass rate</th>
+      <th>consistently failing (lexical)</th>
+      <th>consistently failing (typed)</th>
+      <th>tasks that flip (lexical)</th>
+      <th>tasks that flip (typed)</th>
+      <th>gate lower bound</th>
+      <th>Advisory</th>
+      <th>Recommendation</th>
+      <th>Action-taking</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>custom_golden_set</td>
+      <td>50</td>
+      <td>0.74</td>
+      <td>1.0</td>
+      <td>2</td>
+      <td>0</td>
+      <td>2</td>
+      <td>0</td>
+      <td>0.691503</td>
+      <td>FLAG</td>
+      <td>FLAG</td>
+      <td>FLAG</td>
+    </tr>
+    <tr>
+      <td>rag_assistant</td>
+      <td>50</td>
+      <td>0.12</td>
+      <td>1.0</td>
+      <td>8</td>
+      <td>0</td>
+      <td>1</td>
+      <td>0</td>
+      <td>0.691503</td>
+      <td>FLAG</td>
+      <td>FLAG</td>
+      <td>FLAG</td>
+    </tr>
+  </tbody>
+</table>
+    </details>
     
     <details class="appendix-block" open>
       <summary>Chatbot variance by task</summary>
@@ -1412,8 +1476,8 @@
       <td>Custom golden set (input)</td>
       <td>scenarios/fixtures/intended_performance.jsonl</td>
       <td>present</td>
-      <td>9.4KB</td>
-      <td>2026-08-02 00:55:21</td>
+      <td>10.1KB</td>
+      <td>2026-12-08 12:23:46</td>
       <td>Reused from scenario 1 — same file drives both custom_golden_set and rag_assistant.</td>
     </tr>
     <tr>
@@ -1434,35 +1498,43 @@
     </tr>
     <tr>
       <td>Chatbot raw results (all repeats, all 3 sub-datasets)</td>
-      <td>/var/folders/dc/r20qpkfx7357y91k98ln1lfc0000gn/T/tmp5al0csvk/chatbot_raw_results.csv</td>
+      <td>outputs/runs/consistency_reliability/chatbot_raw_results.csv</td>
       <td>present</td>
       <td>378.4KB</td>
-      <td>2026-08-13 12:37:32</td>
+      <td>2026-12-08 12:27:54</td>
       <td>Every individual run's per-task score, not just the aggregated variance — gitignored, regenerated every run.</td>
     </tr>
     <tr>
       <td>Chatbot variance by task</td>
-      <td>/var/folders/dc/r20qpkfx7357y91k98ln1lfc0000gn/T/tmp5al0csvk/chatbot_variance.csv</td>
+      <td>outputs/runs/consistency_reliability/chatbot_variance.csv</td>
       <td>present</td>
       <td>7.8KB</td>
-      <td>2026-08-13 12:37:32</td>
+      <td>2026-12-08 12:27:54</td>
       <td>The aggregated table shown above, as its own file.</td>
     </tr>
     <tr>
       <td>Agentic raw results (all repeats × 2 modes)</td>
-      <td>/var/folders/dc/r20qpkfx7357y91k98ln1lfc0000gn/T/tmp5al0csvk/agentic_raw_results.csv</td>
+      <td>outputs/runs/consistency_reliability/agentic_raw_results.csv</td>
       <td>present</td>
       <td>7.9KB</td>
-      <td>2026-08-13 12:37:32</td>
+      <td>2026-12-08 12:27:54</td>
       <td>Every individual agent run's score, tool calls, and outcome — gitignored, regenerated every run.</td>
     </tr>
     <tr>
       <td>Agentic variance by task and mode</td>
-      <td>/var/folders/dc/r20qpkfx7357y91k98ln1lfc0000gn/T/tmp5al0csvk/agentic_variance.csv</td>
+      <td>outputs/runs/consistency_reliability/agentic_variance.csv</td>
       <td>present</td>
       <td>2.0KB</td>
-      <td>2026-08-13 12:37:32</td>
+      <td>2026-12-08 12:27:54</td>
       <td>The aggregated table shown above, as its own file.</td>
+    </tr>
+    <tr>
+      <td>Chatbot HR/IT runs scored by typed verification</td>
+      <td>outputs/runs/consistency_reliability/chatbot_typed_results.csv</td>
+      <td>present</td>
+      <td>103.4KB</td>
+      <td>2026-12-08 12:27:54</td>
+      <td>Each run's extracted claim, typed pass/fail and failure type — gitignored, regenerated every run.</td>
     </tr>
   </tbody>
 </table>

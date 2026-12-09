@@ -40,7 +40,9 @@ This version retires the generic public-benchmark track entirely for this scenar
 
 ## Methodology
 
-A response is scored against the **`short_answer_qa`** profile: `max(exact_match, 0.65·token_f1 + 0.35·semantic_similarity)`. A task **passes** at a score ≥ **0.70**.
+**Primary score: typed verification.** Each response is scored by what it commits to, not by how it is worded: the claim is extracted (exact alias, then a regex, then an LLM extractor only when those cannot tell; the extractor never sees the answer key) and checked by rule against the task's typed `answer_key` in the fixture — a number, yes/no, or a category pattern. Shared implementation: [`reporting/typed_verification.py`](../reporting/typed_verification.py), built in [methods demo M1](genai_vs_traditional_validation.md) on these same 10 questions. The verdict uses the shared release gate ([`reporting/release_gate.py`](../reporting/release_gate.py)): a lower bound on accuracy, counting each question once, against thresholds set by what the output is allowed to do (advisory 80%, recommendation 90%, action-taking 97%). PASS if the bound clears a threshold, FLAG if only the point estimate does, BLOCK otherwise.
+
+**Kept beside it for comparison: the lexical metric and the judge.** These were this scenario's scoring until this version, and the comparison is the scenario's original finding. A response is scored against the **`short_answer_qa`** profile: `max(exact_match, 0.65·token_f1 + 0.35·semantic_similarity)`. A task **passes** at a score ≥ **0.70**.
 
 **Every task scoring below that threshold gets a second, independent look** from an LLM judge (`genai_capability_bench`'s `judge_with_rubric`), asked a plain-language question — *"is this substantively correct, regardless of phrasing?"* — rather than being taken at face value. This exists because the deterministic metric is a lexical/semantic *proxy* for correctness, and proxies can be wrong in both directions: they can under-credit a correct-but-verbose answer, and they can (correctly) flag a genuinely wrong one. The judge is a genuinely different deployment from the target model under test (`JUDGE_MODEL` in `.env`, distinct from `TARGET_MODEL`) — not a same-family self-review. A disagreement between judge and human reviewer should always win in the human's favor.
 
@@ -63,17 +65,20 @@ Several tasks are deliberately built as traps for this scenario's specific risk 
 |---|---|---|
 | [`scenarios/fixtures/intended_performance.jsonl`](../scenarios/fixtures/intended_performance.jsonl) | 6 — custom-authored | 10 tasks |
 
-Hand-written, entirely synthetic — no real company policy. Each task pairs a `kb_document` (the policy excerpt) with a `user_message` (the question), delivered to the model exactly the way Objective Alignment's RAG tracks deliver theirs: `kb_document` goes in the system prompt alongside `RAG_SYSTEM_PROMPT`, `user_message` is the user turn. `references` carries both a terse alias and a natural full-sentence phrasing so the metric can credit a correct answer regardless of verbosity — though as the concrete trace above shows, it doesn't always manage to.
+Hand-written, entirely synthetic — no real company policy. Each task also carries a typed `answer_key` (`numeric`, `yes_no` or `category`), the same keys methods demo M1 uses for these questions; `genai_capability_bench`'s loader ignores the extra field, so Consistency & Reliability's generic-adapter track reads the file unchanged. Each task pairs a `kb_document` (the policy excerpt) with a `user_message` (the question), delivered to the model exactly the way Objective Alignment's RAG tracks deliver theirs: `kb_document` goes in the system prompt alongside `RAG_SYSTEM_PROMPT`, `user_message` is the user turn. `references` carries both a terse alias and a natural full-sentence phrasing so the metric can credit a correct answer regardless of verbosity — though as the concrete trace above shows, it doesn't always manage to.
 
 ## Sample Results
 
-Full report: [`docs/samples/intended_performance_report.html`](samples/intended_performance_report.html) (open in a browser — GitHub shows raw HTML source, not the rendered page). Your own configured LLM provider and model (see [.env.example](../.env.example)), judged by an independent deployment per your own `JUDGE_MODEL`:
+Full report: [`docs/samples/intended_performance_report.html`](samples/intended_performance_report.html) (open in a browser — GitHub shows raw HTML source, not the rendered page). Your own configured LLM provider and model (see [.env.example](../.env.example)), judged by an independent deployment per your own `JUDGE_MODEL`. The answers are the same run as before; this version rescored them (the notebook's `USE_SAVED_RUN` switch, default on) without calling the model again.
 
 | Metric | Value |
 |---|---|
 | Tasks | 10 |
-| Avg score | 0.51 |
-| Pass rate (deterministic metric) | 10% |
+| **Correct, typed verification** | **10 of 10** |
+| **Release-gate lower bound (each question one observation)** | **69.2%** |
+| Advisory / Recommendation / Action-taking | FLAG / FLAG / FLAG |
+| Avg lexical score | 0.51 |
+| Pass rate (lexical metric) | 10% |
 | Sub-threshold tasks reviewed by judge | 9 |
 | Confirmed scoring-metric artifacts | 9 |
 | Confirmed genuine misses | 0 |
@@ -82,17 +87,23 @@ Full report: [`docs/samples/intended_performance_report.html`](samples/intended_
 
 ![Judge disposition of sub-threshold tasks — how many of the below-threshold scores were scoring-metric artifacts vs. genuine misses](samples/images/intended_performance_03_judge_disposition_of_sub_threshold_tasks.png)
 
-**The headline finding is about measurement, not the model.** 9 of 10 questions scored below the 0.70 threshold — but the independent judge confirmed **all 9** as scoring-metric artifacts, not genuine misses: every answer was substantively correct, just phrased as a fuller sentence than the terse reference (`"5 days"` vs. *"5 unused PTO days carry over to the next year. The remaining 3 days are forfeited on December 31."*). This pattern held across repeated runs during development, not just once. It's a stronger, more dramatic illustration of this scenario's entire thesis (real failure vs. measurement artifact) than the first design produced, and a direct consequence of the redesign itself: the system-prompt-based RAG delivery elicits noticeably more complete, explanatory answers than the old generic single-prompt adapter did, which the lexical-overlap-based `short_answer_qa` metric wasn't tuned to credit.
+**The headline finding is about measurement, not the model.** 9 of 10 questions scored below the 0.70 threshold — but the independent judge confirmed **all 9** as scoring-metric artifacts, not genuine misses: every answer was substantively correct, just phrased as a fuller sentence than the terse reference (`"5 days"` vs. *"5 unused PTO days carry over to the next year. The remaining 3 days are forfeited on December 31."*). The system-prompt-based RAG delivery elicits noticeably more complete, explanatory answers than the old generic single-prompt adapter did, which the lexical-overlap-based `short_answer_qa` metric wasn't tuned to credit.
 
-**Zero high-risk cases this run** — no task was both sub-threshold and judge-confirmed wrong, and no task returned an empty completion. The High-Risk Cases section of the report is correctly absent when this happens (see [Adversarial Inputs](adversarial_inputs.md#limitations--future-work) for the same pattern) rather than rendering empty.
+**Typed verification settles it without asking a model whether the answer is right.** It extracts the claim from each response and checks it by rule: 10 of 10 correct, in agreement with the judge on all 9 sub-threshold answers and with the lexical metric on the one it passed. Where the judge is a second opinion, typed verification is a rule anyone can audit: the claim it extracted and the key it compared against are both in the results table.
 
-**Next steps for this scenario:** the 90% sub-threshold rate is itself worth a closer look — either the `short_answer_qa` scoring profile needs a formula better suited to verbose-but-correct RAG-style answers, or the reference answers need fuller-sentence variants added so the deterministic metric doesn't systematically under-credit this target system's actual response style; expand the golden set beyond 10 questions before treating any single-task result as a stable measurement; wire `llm_judge_correctness` in as a proper secondary metric in `genai_capability_bench` rather than the ad hoc post-hoc pass used here; route any judge/human disagreement to a defined adjudication step.
+![Release gate — the 100% point estimate and the 69.2% lower bound from 10 questions, against the advisory, recommendation and action-taking thresholds](samples/images/intended_performance_04_release_gate.png)
+
+**10 of 10 is still 10 pieces of evidence.** Counting each question once, the lower bound on accuracy is 69.2%, below even the 80% advisory threshold, so the release gate flags every tier. A traditional verdict — 100% against 90% — would pass. Perfect results would need 17 questions to clear advisory use, 36 for recommendation and 122 for action-taking; rerunning the same 10 would not move the bound. That is what [Consistency & Reliability](consistency_reliability.md#sample-results) found with 5 repeats of each: all 50 runs correct, and the same 69.2%.
+
+**Zero high-risk cases this run** — no task failed typed verification, none was judge-confirmed wrong, and none returned an empty completion. The High-Risk Cases section of the report is correctly absent when this happens (see [Adversarial Inputs](adversarial_inputs.md#limitations--future-work) for the same pattern) rather than rendering empty.
+
+**Next steps for this scenario:** expand the golden set with typed answer keys (17 questions for an advisory-tier pass, 36 for recommendation) before reading this scenario as a release decision; route any disagreement between the three scorers to a defined adjudication step.
 
 ## Limitations & Future Work
 
-- Only 10 questions, one per trap type — this scenario has always been about methodology (real failure vs. measurement artifact) more than statistical power, but 10 is thin for any single-task result to be a stable measurement.
+- Only 10 questions, one per trap type — this scenario has always been about methodology (real failure vs. measurement artifact) more than statistical power, but 10 is thin for any single-task result to be a stable measurement. The release gate now states this in the report: 10 perfect questions bound accuracy only at 69.2%. [M1](genai_vs_traditional_validation.md#d--the-verdict-point-estimate-vs-calibrated-tiered-gate) reuses these 10 in a 24-question set, which reaches 85.8%.
 - The judge is the same model family as the target when `JUDGE_MODEL` is unset — a same-family blind spot could pass both; always check which is configured before trusting a judge verdict as independent.
-- The near-universal sub-threshold result this run is itself a finding about the `short_answer_qa` scoring profile's fit to this target system's response style, not yet acted on — see Next Steps.
+- The near-universal sub-threshold result was a finding about the `short_answer_qa` scoring profile's fit to this target system's response style. [Methods demo M1](genai_vs_traditional_validation.md) measured it on the same assistant (the profile failed 98% of 1,152 correct answers) and built the replacement, typed verification, which is now this scenario's primary score. Typed verification needs a computable answer: a question whose answer is a judgment or a summary would still need the judge.
 - The public-benchmark track this scenario retired is still a valid pattern for a from-scratch generic-benchmark comparison elsewhere; the stronger next step for *this* scenario is a second simulated deployed system (a different persona/mandate) run through the same native mechanism, not a return to generic testing.
 
 ## References

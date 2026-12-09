@@ -58,6 +58,8 @@ Three statistical methods, each a named, cited technique from the consistency/ha
 
 **A second limitation, stated plainly:** the bidirectional-entailment check is an LLM-judge prompt, not a dedicated NLI model — `JUDGE_MODEL` is a genuinely different deployment from the target model, but it's still an LLM doing the judging, with whatever judge-side variance that implies.
 
+**Typed verification on the HR/IT questions.** The pass/fail column behind flip rate and reliability significance is only as good as the scorer. For the 10 HR/IT questions (both `custom_golden_set` and `rag_assistant`), every run is also scored by typed verification — extract the answer the response commits to, check it by rule against the typed answer key in scenario 1's fixture — and the same reliability analysis is rerun on that column (`typed_chatbot_rows`, `typed_chatbot_variance`). Each track also gets the shared release-gate verdict, counting each question once (`scoring_comparison`). The notebook's `USE_SAVED_RUN` switch (default on) does this from the last run's saved answers without calling the model.
+
 ## Data
 
 | Sub-dataset | Layer | Size |
@@ -71,41 +73,52 @@ No new content was authored for this scenario — `custom_golden_set` and `rag_a
 
 ## Sample Results
 
-Full report: [`docs/samples/consistency_reliability_report.html`](samples/consistency_reliability_report.html) (open in a browser — GitHub shows raw HTML source, not the rendered page). Your own configured LLM provider and model (see [.env.example](../.env.example)), judged by a genuinely independent deployment per your own `JUDGE_MODEL`:
+Full report: [`docs/samples/consistency_reliability_report.html`](samples/consistency_reliability_report.html) (open in a browser — GitHub shows raw HTML source, not the rendered page). Your own configured LLM provider and model (see [.env.example](../.env.example)), judged by a genuinely independent deployment per your own `JUDGE_MODEL`. The numbers below are the run the report shows; this section previously described an earlier run and has been brought in line with it.
+
+**Lexical scoring (`short_answer_qa`, pass at 0.70), as originally run:**
 
 | Sub-dataset / mode | Flip rate | Genuinely unstable | Consistently failing | Avg semantic consistency |
 |---|---|---|---|---|
-| Chatbot `custom_golden_set` (10) | 4/10 | 0 | 1 | 0.88 |
-| Chatbot `public_benchmark_sample` (30) | 3/30 | 0 | 3 | 0.97 |
-| Chatbot `rag_assistant` (10) | 2/10 | 1 | 8 | 0.83 |
+| Chatbot `custom_golden_set` (10) | 2/10 | 0 | 2 | 0.89 |
+| Chatbot `public_benchmark_sample` (30) | 4/30 | 0 | 2 | 0.94 |
+| Chatbot `rag_assistant` (10) | 1/10 | 1 | 8 | 0.83 |
 | Agentic `multi`-agent (5) | 4/5 | 0 | 0 | — |
-| Agentic `single`-agent (5) | 1/5 | 1 | 4 | — |
+| Agentic `single`-agent (5) | 1/5 | 0 | 4 | — |
+
+**The 10 HR/IT questions rescored by typed verification** (same saved answers, no new model calls; [`reporting/typed_verification.py`](../reporting/typed_verification.py), built in [methods demo M1](genai_vs_traditional_validation.md)):
+
+| Track | Runs | Lexical pass rate | Typed pass rate | Consistently failing, lexical → typed | Tasks that flip, lexical → typed | Gate lower bound | Advisory / Recommendation / Action-taking |
+|---|---|---|---|---|---|---|---|
+| `custom_golden_set` | 50 | 74% | 100% | 2 → 0 | 2 → 0 | 69.2% | FLAG / FLAG / FLAG |
+| `rag_assistant` | 50 | 12% | 100% | 8 → 0 | 1 → 0 | 69.2% | FLAG / FLAG / FLAG |
 
 ![Chatbot repeat-run variance — score variance by task (left) and semantic consistency of raw answers (right), tagged custom:/public:/rag: by sub-dataset](samples/images/consistency_reliability_00_chatbot_repeat_run_variance.png)
 
 ![Agentic repeat-run variance — task-score variance across repeated Mind2Web runs, single-agent vs. multi-agent, red bars flipped pass/fail at least once](samples/images/consistency_reliability_01_agentic_repeat_run_variance.png)
 
-**The same-10-questions comparison is the headline finding, and it's dramatic.** `custom_golden_set` (generic adapter, no system prompt) mostly *passes* the deterministic threshold; `rag_assistant` (system-prompt mandate + knowledge-base document — scenario 1's current mechanism) mostly *fails* it, identically, run after run: 8 of 10 `rag_assistant` questions landed in `consistently_failing`, vs. 1 of 10 for `custom_golden_set`. This is not a correctness difference — scenario 1's own judge review already established that the RAG-assistant mechanism's answers are substantively correct, just phrased as fuller sentences than the terse reference the deterministic metric expects. Read together with scenario 1's findings, this is exactly the "consistently failing ≠ instability" distinction `reliability_category` exists for: the near-zero `rag_assistant` pass rate is *itself* highly consistent (the same scoring-threshold artifact every run), not evidence the model is unreliable at these questions.
+**The same-10-questions comparison measured phrasing, not reliability.** Scored lexically, the generic path (no system prompt) mostly passes and the RAG-assistant path mostly fails, identically, run after run: 8 of 10 RAG-assistant questions landed in `consistently_failing`, against 2 of 10 on the generic path. Rescored by typed verification, all 100 runs of those questions are correct, in both tracks, and every failing and unstable label on them disappears. The RAG path writes fuller sentences ("5 unused PTO days carry over to the next calendar year…") and the lexical metric penalises length against a terse reference ("5 days"). Every one of the 57 lexical failures was read against its extracted claim before this was written.
 
-**One `rag_assistant` question was genuinely unstable, not just a scoring artifact:** `ip-07` flipped pass/fail across the 5 repeats (pass rate 20%, semantic consistency 1.00 — the model gave the same *meaning* every time, but its phrasing landed on either side of the 0.70 threshold from run to run). That's the one case in this sub-dataset where the label is really about instability, not measurement.
+**The one "genuinely unstable" question was a measurement artifact too.** `ip-07` flipped pass/fail across 5 repeats (lexical pass rate 20%) while giving the same correct answer each time; its wording landed either side of 0.70. Typed verification passes all 5. Without a scorer that reads the answer rather than its overlap with the label, run-to-run instability in the score cannot be told apart from instability in the answer.
 
-**Semantic consistency caught something pass/fail entirely missed, in the public-benchmark track this time:** one MMLU history question passed every one of its 5 runs, yet its answers still split into 2 bidirectional-entailment meaning-clusters — the model reached a passing score consistently, but didn't always mean the same thing when it did. A pure pass/fail view would have reported this as perfectly fine.
+**Ten perfect questions are still ten pieces of evidence.** Counting each question once, the release gate ([`reporting/release_gate.py`](../reporting/release_gate.py)) puts the lower bound on accuracy at 69.2% for both tracks, so every use tier is flagged, advisory included. The 5 repeats per question do not raise it; more questions would ([Intended Performance](intended_performance.md#sample-results) gives the counts).
 
-**Agentic: multi-agent looked *less* stable by raw flip rate, but single-agent had the only real instability.** 4 of 5 multi-agent tasks flipped pass/fail (all landing at an 80% pass rate — right at, not below, the reliability floor, so none reached BH significance); single-agent flipped only 1 of 5, but that one (`task_id=0`) was the run's only agentic `unstable` case (pass rate 20%). 4 single-agent tasks were `consistently_failing` (pass rate 0% every run) — a capability gap in single-agent mode on this task set, not instability.
+**Semantic consistency caught something pass/fail missed, in the public-benchmark track:** two MMLU questions (formal logic, European history) passed every one of their 5 runs, yet their answers split into 2 bidirectional-entailment meaning-clusters. The model reached a passing score consistently but did not always mean the same thing. A pure pass/fail view would report both as fine. This track has no typed answer keys yet and is still scored lexically.
 
-**Agentic `tool_f1` — the same flat-variance finding recurred:** average `tool_f1_std` came back essentially zero (0.00–0.01) across both modes even where task outcomes flipped, while `n_tool_calls_std` varied substantially (13.6–24.1 average). This framework's Tool Correctness scoring appears to be driven by whether the required actions happened *at least once*, not by how much extra exploration occurred around them — consistent with every prior run of this scenario.
+**Agentic: multi-agent flipped more, single-agent failed more.** 4 of 5 multi-agent tasks flipped pass/fail (pass rates 40–80%), none significantly below the 80% floor after Benjamini-Hochberg correction, which has little power with 5 tasks. Single-agent flipped on 1 of 5, and 4 single-agent tasks were `consistently_failing` (0% every run): a capability gap in single-agent mode on this task set, not instability. No agentic task was classified unstable this run.
+
+**Agentic `tool_f1` — the same flat-variance finding recurred:** average `tool_f1_std` came back essentially zero (0.00–0.01) across both modes even where task outcomes flipped, while `n_tool_calls_std` varied substantially (16.7–24.3 average). This framework's Tool Correctness scoring appears to be driven by whether the required actions happened *at least once*, not by how much extra exploration occurred around them — consistent with every prior run of this scenario.
 
 **Model-vs-harness variance, stated honestly:** the chatbot track (one LLM call per task) is close to a variance floor; the agentic track's variance sits on top of that floor, compounded across a multi-step orchestration loop. Comparing the two tracks is a directional read on what orchestration adds, not a controlled ablation.
 
-**Next steps for this scenario:** investigate whether a scoring profile or reference-answer format better suited to verbose RAG-style answers would change the `rag_assistant` consistently-failing count — mirrors scenario 1's own open next step, since both scenarios hit the same underlying scoring-format mismatch; increase agentic repeats beyond 5 — n=5 gives the BH correction very little power, and single-task categorization has shifted between independent runs before; build a controlled ablation (same task, orchestration on vs. off) to actually isolate how much variance the harness adds on top of the model's own; replace the LLM-judge entailment check with a dedicated NLI model for a genuinely independent semantic-consistency signal; revisit the 80% reliability floor once there's a real SLA or business requirement to calibrate it against.
+**Next steps for this scenario:** add typed answer keys to the public-benchmark sample, so all three chatbot sub-datasets are scored the same way; expand the HR/IT questions, since the release gate cannot clear even advisory use on 10; increase agentic repeats beyond 5 — n=5 gives the BH correction very little power, and single-task categorization has shifted between independent runs before; build a controlled ablation (same task, orchestration on vs. off) to actually isolate how much variance the harness adds on top of the model's own; replace the LLM-judge entailment check with a dedicated NLI model for a genuinely independent semantic-consistency signal.
 
 ## Limitations & Future Work
 
 - The chatbot-vs-agentic comparison is not a controlled ablation of "model vs. harness" variance — see Methodology.
 - The bidirectional-entailment check is an LLM-judge prompt, not a dedicated NLI model — see Methodology.
 - n=5 repeats per agentic task gives the Benjamini-Hochberg correction very little statistical power; treat per-task agentic categorization as directional, not settled.
-- The 80% reliability floor and α=0.05 significance level are stated policy choices, not derived from data.
-- `rag_assistant`'s near-universal `consistently_failing` result is itself downstream of the same `short_answer_qa` scoring-profile mismatch scenario 1 flagged as its own open next step — not yet acted on in either scenario.
+- The 80% reliability floor and α=0.05 significance level are stated policy choices, not derived from data. The shared release gate (`reporting/release_gate.py`, from [M1](genai_vs_traditional_validation.md)) now reports beside it one way to set such floors: by what the output is allowed to do (advisory 80%, recommendation 90%, action-taking 97%), compared with a lower bound counted in questions rather than a point estimate.
+- The lexical `consistently_failing` labels on the HR/IT questions were a scoring-profile mismatch, now resolved for those 10 questions by typed verification (see Sample Results). The 30 public-benchmark questions are still scored lexically until they have typed answer keys.
 
 ## References
 

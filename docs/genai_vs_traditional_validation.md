@@ -4,6 +4,8 @@
 
 **Methods demo — cross-cutting, not a risk scenario.** [Notebook](../notebooks/M1_genai_vs_traditional_validation.ipynb) · reuses the HR/IT RAG assistant from [Intended Performance](intended_performance.md)
 
+**Where it sits in the library.** The three tiers each test a risk; this demo tests the method they share. Each comparison below checks one step of the README's [scenario spine](../README.md#how-it-works) against the traditional step it replaces. Its scorer and verdict are shared code, used by Tier 1 too: typed verification ([`reporting/typed_verification.py`](../reporting/typed_verification.py)) is now [Intended Performance](intended_performance.md#sample-results)'s primary score and rescores [Consistency & Reliability](consistency_reliability.md#sample-results)'s HR/IT questions, and both report the release gate ([`reporting/release_gate.py`](../reporting/release_gate.py)). Rescored, those scenarios' lexical failures and "unstable" label on these questions all turned out to be measurement artifacts.
+
 > **Written guide for validators:** [Validating GenAI with a Traditional Model-Validation Toolkit](https://github.com/minw0607/ai-governance-assurance/blob/main/testing/testing-framework/genai-vs-traditional-validation.md), in the AI Governance & Assurance Library, takes each validation activity step by step and cites this demo as its evidence.
 
 > **In one sentence:** take the standard model-validation toolkit — holdout test set, a single accuracy metric, sensitivity analysis, a pass/fail threshold — apply each step to a GenAI system exactly as a validator would to a credit model, show where it breaks, and run the GenAI-appropriate replacement next to it on the same system.
